@@ -346,6 +346,9 @@ impl Cell {
         let mut problems = Vec::new();
         for v in ledger.videos().map_err(|e| e.to_string())? {
             for s in STAGES {
+                // probe and label store an informational JSON blob in
+                // output_path, not a file — nothing to verify on disk.
+                if s == "probe" || s == "label" { continue; }
                 if let Some(j) = ledger.job(&v.id, s).map_err(|e| e.to_string())? {
                     if j.status != "done" { continue; }
                     let Some(out) = &j.output_path else { continue };

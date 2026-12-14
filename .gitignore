@@ -1,5 +1,6 @@
 store/
 exports/
+target/
 __pycache__/
 *.pyc
-.DS_Storetarget/
+.DS_Store

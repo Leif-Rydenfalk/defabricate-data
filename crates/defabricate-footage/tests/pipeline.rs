@@ -146,7 +146,9 @@ fn e2e_footage_to_labeled_export() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    // 20s clip: testsrc2 video + spoken narration about screws, battery, fan
+    // 20s clip: testsrc2 video + spoken narration about screws, battery, fan.
+    // Narration is padded with silence to ~20s so the clip clears the 15s
+    // quality gate and the whole export path runs.
     let wav = dir.join("say.aiff");
     let say = std::process::Command::new("say")
         .args(["-o", wav.to_str().unwrap(),
@@ -154,11 +156,24 @@ fn e2e_footage_to_labeled_export() {
                 next I take out the battery and clean the fan with alcohol."])
         .status().unwrap();
     assert!(say.success(), "say failed");
+    let pad = dir.join("silence.wav");
+    let mkpad = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+               "-t", "16", pad.to_str().unwrap()])
+        .status().unwrap();
+    assert!(mkpad.success(), "ffmpeg silence failed");
+    let audio = dir.join("narration.wav");
+    let cat = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i", wav.to_str().unwrap(), "-i", pad.to_str().unwrap(),
+               "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1[a]", "-map", "[a]",
+               audio.to_str().unwrap()])
+        .status().unwrap();
+    assert!(cat.success(), "ffmpeg concat failed");
     let clip = dir.join("clip.mp4");
     let mux = std::process::Command::new("ffmpeg")
         .args(["-y", "-v", "error",
                "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=15:duration=20",
-               "-i", wav.to_str().unwrap(), "-shortest",
+               "-i", audio.to_str().unwrap(),
                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
                clip.to_str().unwrap()])
         .status().unwrap();
@@ -187,8 +202,9 @@ fn e2e_footage_to_labeled_export() {
     );
 
     let (out, stats) = cell.export("all", None, 0.4).unwrap();
-    assert!(stats.videos >= 1 || stats.episodes >= 1 || out.exists(), "export produced nothing");
+    assert!(stats.videos >= 1, "quality-passed clip should export, stats={stats:?}");
     assert!(out.join("manifest.json").exists(), "manifest.json missing");
+    assert!(out.join("episodes.jsonl").exists(), "episodes.jsonl missing");
 
     let (ok, problems) = cell.verify().unwrap();
     assert!(ok, "verify failed: {problems:?}");

@@ -136,10 +136,14 @@ pub fn transcribe(audio: &Path, arts: &Artifacts) -> Result<(PathBuf, Transcript
     let mut segments = Vec::new();
     if let Some(arr) = raw["transcription"].as_array() {
         for s in arr {
+            // whisper.cpp emits numeric ms in `offsets`, and "HH:MM:SS,mmm"
+            // strings in `timestamps`; use the numeric offsets.
+            let from_ms = s["offsets"]["from"].as_f64().unwrap_or(0.0);
+            let to_ms = s["offsets"]["to"].as_f64().unwrap_or(0.0);
             segments.push(TranscriptSegment {
                 text: s["text"].as_str().unwrap_or("").trim().to_string(),
-                t_start: (s["timestamps"]["from"].as_f64().unwrap_or(0.0)) / 1000.0,
-                t_end: (s["timestamps"]["to"].as_f64().unwrap_or(0.0)) / 1000.0,
+                t_start: (from_ms / 1000.0 * 1000.0).round() / 1000.0,
+                t_end: (to_ms / 1000.0 * 1000.0).round() / 1000.0,
             });
         }
     }

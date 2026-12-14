@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "defabricate-data label",
+  "type": "object",
+  "required": ["video_id", "kind", "class", "confidence", "source"],
+  "properties": {
+    "video_id": {"type": "string", "description": "sha256 of source bytes"},
+    "segment_index": {"type": "integer", "minimum": 0},
+    "t_start": {"type": ["number", "null"], "minimum": 0},
+    "t_end": {"type": ["number", "null"], "minimum": 0},
+    "kind": {"enum": ["action", "part", "tool"]},
+    "class": {"type": "string", "description": "must be in pipeline/vocab.py closed list"},
+    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    "source": {"enum": ["auto", "human"]},
+    "reviewer": {"type": ["string", "null"]},
+    "bbox": {
+      "type": ["array", "null"],
+      "items": {"type": "number"},
+      "minItems": 4, "maxItems": 4,
+      "description": "normalized [x, y, w, h]"
+    },
+    "narration": {"type": ["string", "null"]},
+    "frame_path": {"type": ["string", "null"]}
+  }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "defabricate-footage"
+version = "0.1.0"
+edition = "2021"
+description = "The defabricate.footage cell: technician footage to labeled robot-training data (ingest, transcribe, segment, label, review, export)"
+
+[dependencies]
+defabricate-footage-api = { path = "../defabricate-footage-api" }
+ce-wire = { git = "https://github.com/Leif-Rydenfalk/rust-stack", rev = "5225209", default-features = false, features = ["blocking-door"] }
+ce-gate = { git = "https://github.com/Leif-Rydenfalk/rust-stack", rev = "5225209" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+ce-wire = { git = "https://github.com/Leif-Rydenfalk/rust-stack", rev = "5225209" }
+tokio = { version = "1", features = ["rt", "macros", "net"] }

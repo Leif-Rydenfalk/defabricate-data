@@ -1,0 +1,8 @@
+[package]
+name = "defabricate-footage-api"
+version = "0.1.0"
+edition = "2021"
+description = "Typed API of defabricate.footage: technician footage to labeled robot-training data (types only)"
+
+[dependencies]
+ce-wire = { git = "https://github.com/Leif-Rydenfalk/rust-stack", rev = "5225209", default-features = false, features = ["codec"] }

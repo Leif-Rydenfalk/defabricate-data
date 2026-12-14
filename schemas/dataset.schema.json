@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "defabricate-data export manifest",
+  "type": "object",
+  "required": ["exported_at", "format", "stats", "note"],
+  "properties": {
+    "exported_at": {"type": "number"},
+    "format": {"enum": ["lerobot", "coco", "transcripts", "vqa", "all"]},
+    "stats": {
+      "type": "object",
+      "properties": {
+        "videos": {"type": "integer"},
+        "episodes": {"type": "integer"},
+        "steps": {"type": "integer"},
+        "dropped_offvocab": {"type": "integer"},
+        "frames": {"type": "integer"}
+      }
+    },
+    "note": {
+      "type": "string",
+      "description": "always states the footage-only limit: no joint trajectories"
+    }
+  }
+}

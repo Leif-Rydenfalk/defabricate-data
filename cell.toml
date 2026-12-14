@@ -1,0 +1,28 @@
+[cell]
+api = "defabricate.footage"
+kind = "function"
+crate = "defabricate-footage"
+args = ["serve"]
+owner = "foreman/defabricate"
+depends_on = []
+
+[launch]
+health = "HealthOp"
+start_timeout_ms = 5000
+restart_backoff_ms = [1000, 300000]
+
+[limits]
+disk_bytes = "64G"
+
+[stamp]
+id = "cell:defabricate.footage"
+kind = "cell"
+path = "cell.toml"
+updated_at = 2026-12-14T00:00:00Z
+version = "0.1"
+access = "internal"
+canonical_of = []
+duplicate_of = ""
+owner = "foreman/defabricate"
+source_of_truth = "https://github.com/Leif-Rydenfalk/defabricate-data"
+stale_after = 180

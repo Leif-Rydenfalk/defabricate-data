@@ -1,0 +1,21 @@
+{
+  "name": "defabricate-data",
+  "suites": [
+    {
+      "name": "unit",
+      "cmd": "cargo test --release",
+      "expect": "exit 0"
+    },
+    {
+      "name": "e2e",
+      "cmd": "DEFAB_TEST_E2E=1 cargo test --release e2e",
+      "expect": "exit 0",
+      "requires": ["ffmpeg", "ffprobe", "whisper-cli", "~/.cache/whisper/ggml-small.bin", "say (macOS TTS)"]
+    },
+    {
+      "name": "cli-smoke",
+      "cmd": "target/release/defabricate-footage status",
+      "expect": "exit 0, JSON with videos/labels/pending"
+    }
+  ]
+}

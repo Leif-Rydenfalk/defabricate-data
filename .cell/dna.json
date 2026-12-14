@@ -1,0 +1,27 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:defabricate.footage@0.1.0",
+  "name": "defabricate.footage",
+  "version": "0.1.0",
+  "runtime": "rust",
+  "entrypoint": "target/release/defabricate-footage",
+  "source_dir": "/Users/leifrydenfalk/dev/defabricate-data",
+  "zero_touch_upstream": true,
+  "capabilities": ["defabricate.footage"],
+  "ops": [
+    {"name": "ingest", "capability": "defabricate.footage", "summary": "register footage (local path or admin.defabricate.com pull)", "http_method": "POST", "http_path": "/ops/ingest", "needs_scope": "defabricate.footage:ingest"},
+    {"name": "run", "capability": "defabricate.footage", "summary": "process the stage queue (resumable, idempotent)", "http_method": "POST", "http_path": "/ops/run", "needs_scope": "defabricate.footage:run"},
+    {"name": "status", "capability": "defabricate.footage", "summary": "ledger counts and per-video stage states", "http_method": "GET", "http_path": "/ops/status", "needs_scope": "defabricate.footage:status"},
+    {"name": "review", "capability": "defabricate.footage", "summary": "build human review pages", "http_method": "POST", "http_path": "/ops/review", "needs_scope": "defabricate.footage:review"},
+    {"name": "export", "capability": "defabricate.footage", "summary": "export lerobot/coco/transcripts/vqa datasets", "http_method": "POST", "http_path": "/ops/export", "needs_scope": "defabricate.footage:export"},
+    {"name": "verify", "capability": "defabricate.footage", "summary": "check every done job's artifact exists", "http_method": "GET", "http_path": "/ops/verify", "needs_scope": "defabricate.footage:status"}
+  ],
+  "deps": {"ffmpeg": "system", "ffprobe": "system", "whisper-cli": "system (whisper.cpp)", "rust": "cargo build --release"},
+  "resource_dna": {
+    "tier": "on_demand",
+    "cpu": "1-4 cores (ffmpeg/whisper are the heavy parts)",
+    "ram_mb": 2048,
+    "disk_note": "store/ is content-addressed and dedupes; put DEFAB_DATA_ROOT on a big disk or back it to R2",
+    "idle_shutdown_s": 900
+  }
+}

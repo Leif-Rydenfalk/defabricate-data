@@ -1,0 +1,19 @@
+{
+  "schema": "ce-dot/deploy@1",
+  "cells": [
+    {
+      "id": "cell:defabricate.footage@0.1.0",
+      "repo": "https://github.com/Leif-Rydenfalk/defabricate-data",
+      "path": "/",
+      "hosts": ["macbook"],
+      "mode": "cli",
+      "entrypoint": "target/release/defabricate-footage",
+      "env": {
+        "DEFAB_DATA_ROOT": "~/dev/defabricate-data",
+        "DEFAB_WHISPER_MODEL": "~/.cache/whisper/ggml-small.bin"
+      },
+      "cron": [],
+      "notes": "Run on demand: ingest -> run -> review -> export. Long transcode/whisper jobs may be offloaded to foreman-ops-1 or leif-desk when the MacBook is busy (batch_offload tier rule)."
+    }
+  ]
+}

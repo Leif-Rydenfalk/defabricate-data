@@ -1,9 +1,17 @@
 //! review: the human half of labeling.
 //!
 //! build() writes a self-contained HTML page per video (frames + narration +
-//! vocabulary buttons) into store/reviews/. serve() runs a tiny stdlib HTTP
-//! server: a reviewer clicks classes, the page POSTs them back, and they land
-//! in the ledger as source=human — which outranks auto on export.
+//! vocabulary buttons) into store/reviews/. Frames are served by the review
+//! server itself (GET /frame/<digest>) — browsers block file:// subresources
+//! from http:// origins, so a page that links file:// images shows nothing.
+//!
+//! serve() runs a tiny stdlib HTTP server: a reviewer clicks classes, the page
+//! POSTs them back with a per-install token (stored in store/reviews/.token,
+//! so a random web page cannot cross-origin toggle labels), and they land in
+//! the ledger as source=human — which outranks auto on export.
+//!
+//! Every path the server touches is canonicalized and must stay under its
+//! root: no "..", no absolute escapes.
 
 use crate::ledger::{Label, Ledger};
 use crate::stages::{Frame, Step, TranscriptSegment};
@@ -12,26 +20,54 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 
+/// Per-install CSRF token for POST /label: generated once, stored in
+/// store/reviews/.token, embedded in every page. Not a cryptographic secret —
+/// it just stops a random web page from toggling labels cross-origin.
+fn token(reviews_dir: &Path) -> String {
+    let p = reviews_dir.join(".token");
+    if let Ok(t) = std::fs::read_to_string(&p) {
+        if !t.trim().is_empty() {
+            return t.trim().to_string();
+        }
+    }
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let ns = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+    let mut h = ns();
+    h ^= (std::process::id() as u64).rotate_left(17);
+    let h2 = ns() ^ h.rotate_left(29);
+    let t = format!("{h:016x}{h2:016x}");
+    std::fs::write(&p, &t).ok();
+    t
+}
+
+/// Frame digest from an artifact path: .../artifacts/frame/<xx>/<digest>.
+fn frame_digest(path: &str) -> Option<String> {
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| n.len() == 64 && n.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 pub fn build(
     reviews_dir: &Path, video_id: &str, steps: &[Step],
     transcript_segments: &[TranscriptSegment], frames: &[Frame], ledger: &Ledger,
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(reviews_dir).map_err(|e| e.to_string())?;
     let auto_labels = ledger.labels(Some(video_id), Some("auto")).unwrap_or_default();
+    let tok = token(reviews_dir);
+    let short = &video_id[..8.min(video_id.len())];
     let mut html = String::new();
     html.push_str(&format!(
-        "<!doctype html><html><head><meta charset=utf-8><title>review {}</title>\
+        "<!doctype html><html><head><meta charset=utf-8><title>review {short}</title>\
          <style>body{{font-family:system-ui;margin:20px;background:#111;color:#eee}}\
          .step{{border:1px solid #333;border-radius:8px;margin:14px 0;padding:12px}}\
          .step img{{max-width:480px;display:block;margin:8px 0;border-radius:4px}}\
          .txt{{color:#9fd}}.auto{{color:#fa5;font-size:12px}}\
          button{{margin:2px;padding:4px 8px;background:#222;color:#eee;border:1px solid #444;\
          border-radius:4px;cursor:pointer}}button.on{{background:#2a5;border-color:#2a5}}\
-         .narr{{color:#ccc;font-style:italic}}</style></head><body>",
-        &video_id[..8.min(video_id.len())]
+         .narr{{color:#ccc;font-style:italic}}</style></head><body>"
     ));
-    html.push_str(&format!("<h2>{} — step review</h2>", &video_id[..8.min(video_id.len())]));
-    html.push_str("<div id=steps>");
+    html.push_str(&format!("<h2>{short} — step review</h2><div id=steps>"));
     for (i, step) in steps.iter().enumerate() {
         let text: String = transcript_segments
             .iter()
@@ -42,7 +78,11 @@ pub fn build(
         let imgs: String = frames
             .iter()
             .filter(|f| f.step_index == i)
-            .map(|f| format!(r#"<img src="file://{}" alt="t={}">"#, f.path, f.t))
+            .filter_map(|f| {
+                frame_digest(&f.path).map(|d| {
+                    format!(r#"<img src="/frame/{d}" alt="t={}""#, f.t)
+                })
+            })
             .collect();
         let autos: String = auto_labels
             .iter()
@@ -77,14 +117,14 @@ pub fn build(
     }
     html.push_str("</div>");
     html.push_str(&format!(
-        "<script>function toggle(btn,kind,cls){{btn.classList.toggle('on');\
+        "<script>const TOKEN='{tok}';function toggle(btn,kind,cls){{btn.classList.toggle('on');\
          fetch('/label',{{method:'POST',headers:{{'Content-Type':'application/json'}},\
          body:JSON.stringify({{video_id:'{vid}',step:parseInt(btn.dataset.step),\
-         kind:kind,cls:cls,on:btn.classList.contains('on')}})}});}}</script>",
+         kind:kind,cls:cls,on:btn.classList.contains('on'),token:TOKEN}})}});}}</script>",
         vid = video_id
     ));
     html.push_str("</body></html>");
-    let out = reviews_dir.join(format!("{}.html", &video_id[..8.min(video_id.len())]));
+    let out = reviews_dir.join(format!("{short}.html"));
     std::fs::write(&out, html).map_err(|e| e.to_string())?;
     Ok(out)
 }
@@ -93,44 +133,70 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Tiny HTTP server for the review queue. GET / serves the index + pages,
-/// POST /label records a human label. No framework, stdlib only.
-pub fn serve(reviews_dir: &Path, ledger: &Ledger, port: u16) -> Result<(), String> {
+/// True when `candidate` resolves to a path under `root` (no traversal).
+pub fn under(root: &Path, candidate: &Path) -> bool {
+    let cand = candidate.canonicalize().unwrap_or_else(|_| candidate.to_path_buf());
+    let root_c = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    cand.starts_with(root_c)
+}
+
+pub fn serve(reviews_dir: &Path, artifacts_root: &Path, ledger: &Ledger, port: u16) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
     eprintln!("review server on http://127.0.0.1:{port}");
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let _ = handle(stream, reviews_dir, ledger);
+        let _ = handle(stream, reviews_dir, artifacts_root, ledger);
     }
     Ok(())
 }
 
-fn handle(mut stream: TcpStream, reviews_dir: &Path, ledger: &Ledger) -> std::io::Result<()> {
-    let mut buf = [0u8; 8192];
+fn handle(
+    mut stream: TcpStream, reviews_dir: &Path, artifacts_root: &Path, ledger: &Ledger,
+) -> std::io::Result<()> {
+    let mut buf = [0u8; 16384];
     let n = stream.read(&mut buf)?;
     let req = String::from_utf8_lossy(&buf[..n]).to_string();
     let mut lines = req.lines();
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split(' ');
     let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/");
-    let headers: Vec<&str> = lines.take_while(|l| !l.is_empty()).map(|l| l).collect();
-    let body = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    let raw_path = parts.next().unwrap_or("/");
+    // strip query
+    let path = raw_path.split('?').next().unwrap_or("/").to_string();
 
-    let (status, ctype, body_out): (&str, &str, Vec<u8>) = match (method, path) {
+    let (status, ctype, body_out): (&str, &str, Vec<u8>) = match (method, path.as_str()) {
         ("GET", "/health") => ("200 OK", "application/json", b"{\"ok\":true}".to_vec()),
         ("POST", "/label") => {
-            match record_label(&body, ledger) {
+            let body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+            match record_label(body, ledger, reviews_dir) {
                 Ok(()) => ("200 OK", "application/json", b"{\"ok\":true}".to_vec()),
-                Err(e) => ("400 Bad Request", "application/json",
-                           format!("{{\"error\":\"{}\"}}", e.replace('"', "'")).into_bytes()),
+                Err(e) => (
+                    "403 Forbidden",
+                    "application/json",
+                    format!("{{\"error\":\"{}\"}}", e.replace('"', "'")).into_bytes(),
+                ),
+            }
+        }
+        ("GET", p) if p.starts_with("/frame/") => {
+            let digest = &p["/frame/".len()..];
+            match frame_file(artifacts_root, digest) {
+                Some(file) => {
+                    let bytes = std::fs::read(&file).unwrap_or_default();
+                    ("200 OK", "image/jpeg", bytes)
+                }
+                None => ("404 Not Found", "text/plain", b"frame not found".to_vec()),
             }
         }
         ("GET", p) if p.ends_with(".html") => {
             let name = p.trim_start_matches('/');
-            match std::fs::read(reviews_dir.join(name)) {
-                Ok(b) => ("200 OK", "text/html; charset=utf-8", b),
-                Err(_) => ("404 Not Found", "text/plain", b"not found".to_vec()),
+            let cand = reviews_dir.join(name);
+            if under(reviews_dir, &cand) {
+                match std::fs::read(&cand) {
+                    Ok(b) => ("200 OK", "text/html; charset=utf-8", b),
+                    Err(_) => ("404 Not Found", "text/plain", b"not found".to_vec()),
+                }
+            } else {
+                ("403 Forbidden", "text/plain", b"forbidden".to_vec())
             }
         }
         ("GET", _) => {
@@ -148,7 +214,6 @@ fn handle(mut stream: TcpStream, reviews_dir: &Path, ledger: &Ledger) -> std::io
         }
         _ => ("405 Method Not Allowed", "text/plain", b"method not allowed".to_vec()),
     };
-    let _ = headers;
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -158,8 +223,26 @@ fn handle(mut stream: TcpStream, reviews_dir: &Path, ledger: &Ledger) -> std::io
     stream.flush()
 }
 
-fn record_label(body: &str, ledger: &Ledger) -> Result<(), String> {
+/// Resolve a frame digest inside the artifacts frame tree, refusing escapes.
+fn frame_file(artifacts_root: &Path, digest: &str) -> Option<PathBuf> {
+    if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let cand = artifacts_root.join("frame").join(&digest[..2]).join(digest);
+    if under(artifacts_root, &cand) && cand.exists() {
+        Some(cand)
+    } else {
+        None
+    }
+}
+
+fn record_label(body: &str, ledger: &Ledger, reviews_dir: &Path) -> Result<(), String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let tok = v["token"].as_str().unwrap_or("");
+    let expected = token(reviews_dir);
+    if tok != expected || tok.is_empty() {
+        return Err("bad or missing token".into());
+    }
     let video_id = v["video_id"].as_str().ok_or("video_id required")?;
     let kind = v["kind"].as_str().ok_or("kind required")?;
     let class = v["class"].as_str().ok_or("class required")?;

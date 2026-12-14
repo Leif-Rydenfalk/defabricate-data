@@ -14,5 +14,6 @@ sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
 ce-wire = { git = "https://github.com/Leif-Rydenfalk/rust-stack", rev = "5225209" }
 tokio = { version = "1", features = ["rt", "macros", "net"] }

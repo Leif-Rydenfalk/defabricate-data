@@ -20,15 +20,70 @@ fn whisper_cli() -> String {
 }
 
 fn run(cmd: &mut Command) -> Result<std::process::Output, String> {
-    let out = cmd.output().map_err(|e| format!("spawn failed: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "exit {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).chars().rev().take(600).collect::<String>().chars().rev().collect::<String>()
-        ));
+    run_with_timeout(cmd, env_timeout("DEFAB_FFMPEG_TIMEOUT_S", 1800))
+}
+
+/// The proxy must cap BOTH dimensions: headband footage is often portrait
+/// (1080x1920), and a width-only cap would leave it 1080x1920 — no saving.
+const PROXY_SCALE: &str = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,fps=15";
+
+fn env_timeout(key: &str, default: u64) -> std::time::Duration {
+    std::env::var(key)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(std::time::Duration::from_secs(default))
+}
+
+/// Run to completion with a hard deadline: a hung ffmpeg/whisper on corrupt
+/// input must never block the whole queue. stdout/stderr are captured (callers
+/// parse them); on timeout the child is killed and the stage fails, and the
+/// ledger retries it like any other failure.
+fn run_with_timeout(cmd: &mut Command, timeout: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn failed: {e}"))?;
+    let mut out_pipe = child.stdout.take().ok_or("no stdout pipe")?;
+    let mut err_pipe = child.stderr.take().ok_or("no stderr pipe")?;
+    let t_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = out_pipe.read_to_end(&mut b);
+        b
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = err_pipe.read_to_end(&mut b);
+        b
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = t_out.join();
+                    let _ = t_err.join();
+                    return Err(format!("timeout after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("wait failed: {e}")),
+        }
+    };
+    let stdout = t_out.join().unwrap_or_default();
+    let stderr = t_err.join().unwrap_or_default();
+    if status.success() {
+        Ok(std::process::Output { status, stdout, stderr })
+    } else {
+        let tail: String = String::from_utf8_lossy(&stderr).chars().rev().take(600).collect();
+        Err(format!("exit {status}: {}", tail.chars().rev().collect::<String>()))
     }
-    Ok(out)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,7 +133,7 @@ pub fn transcode(source: &Path, arts: &Artifacts, work: &Path) -> Result<(PathBu
     let proxy_tmp = work.join("proxy.mp4");
     run(Command::new(ffmpeg()).args([
         "-y", "-v", "error", "-i", &source.to_string_lossy(),
-        "-vf", "scale='min(1280,iw)':-2,fps=15",
+        "-vf", PROXY_SCALE,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an",
         &proxy_tmp.to_string_lossy(),
     ]))?;
@@ -125,10 +180,13 @@ pub fn transcribe(audio: &Path, arts: &Artifacts) -> Result<(PathBuf, Transcript
     let tmp = std::env::temp_dir().join(format!("defab-tr-{}", std::process::id()));
     fs_create_all(&tmp)?;
     let prefix = tmp.join("t");
-    run(Command::new(whisper_cli()).args([
-        "-m", &model.to_string_lossy(), "-f", &audio.to_string_lossy(),
-        "-ojf", "-of", &prefix.to_string_lossy(), "-nt",
-    ]))?;
+    run_with_timeout(
+        Command::new(whisper_cli()).args([
+            "-m", &model.to_string_lossy(), "-f", &audio.to_string_lossy(),
+            "-ojf", "-of", &prefix.to_string_lossy(), "-nt",
+        ]),
+        env_timeout("DEFAB_WHISPER_TIMEOUT_S", 3600),
+    )?;
     let raw: serde_json::Value = serde_json::from_slice(
         &std::fs::read(tmp.join("t.json")).map_err(|e| format!("read transcript: {e}"))?,
     ).map_err(|e| format!("transcript json: {e}"))?;
@@ -248,15 +306,16 @@ pub fn frames_for_video(proxy: &Path, steps: &[Step], arts: &Artifacts) -> Vec<F
         }
         for (j, t) in ts.iter().enumerate() {
             let raw = tmp.join(format!("f_{i:04}_{j}.jpg"));
-            let ok = Command::new(ffmpeg())
-                .args([
+            let ok = run_with_timeout(
+                Command::new(ffmpeg()).args([
                     "-y", "-v", "error", "-ss", &format!("{t:.3}"),
                     "-i", &proxy.to_string_lossy(), "-frames:v", "1", "-q:v", "3",
                     &raw.to_string_lossy(),
-                ])
-                .output()
-                .map(|o| o.status.success() && raw.exists())
-                .unwrap_or(false);
+                ]),
+                env_timeout("DEFAB_FRAME_TIMEOUT_S", 60),
+            )
+            .map(|_o| raw.exists())
+            .unwrap_or(false);
             if ok {
                 if let Ok((digest, path)) = arts.put(&raw, "frame") {
                     frames.push(Frame {

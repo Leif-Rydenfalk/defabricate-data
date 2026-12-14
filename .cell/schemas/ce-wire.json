@@ -1,0 +1,16 @@
+{
+  "schema": "ce-dot/ce-wire@1",
+  "api": "defabricate.footage",
+  "version": "0.1.0",
+  "capabilities": ["defabricate.footage"],
+  "ops": [
+    {"id": 1, "name": "HealthOp", "capability": "defabricate.footage", "needs": "defabricate.footage:health", "params": [], "summary": "Health: ok, version, uptime_s, videos, pending_jobs"},
+    {"id": 2, "name": "IngestOp", "capability": "defabricate.footage", "needs": "defabricate.footage:ingest", "params": [{"name": "req", "type": "IngestReq"}], "summary": "Register footage (local paths or admin.defabricate.com pull)"},
+    {"id": 3, "name": "RunOp", "capability": "defabricate.footage", "needs": "defabricate.footage:run", "params": [{"name": "req", "type": "RunReq"}], "summary": "Process the resumable stage queue"},
+    {"id": 4, "name": "StatusOp", "capability": "defabricate.footage", "needs": "defabricate.footage:status", "params": [], "summary": "Ledger counts and per-video stage states"},
+    {"id": 5, "name": "ExportOp", "capability": "defabricate.footage", "needs": "defabricate.footage:export", "params": [{"name": "req", "type": "ExportReq"}], "summary": "Export lerobot/coco/transcripts/vqa datasets"},
+    {"id": 6, "name": "VerifyOp", "capability": "defabricate.footage", "needs": "defabricate.footage:status", "params": [], "summary": "Check every done job's artifact exists"},
+    {"id": 7, "name": "ReviewOp", "capability": "defabricate.footage", "needs": "defabricate.footage:review", "params": [{"name": "req", "type": "ReviewReq"}], "summary": "Build human review pages"}
+  ],
+  "types_source": "crates/defabricate-footage-api/src/lib.rs"
+}

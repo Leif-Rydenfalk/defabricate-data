@@ -139,27 +139,43 @@ impl Ledger {
         Ok(())
     }
 
-    pub fn next_job(&self, stages: &[&str], force: bool) -> rusqlite::Result<Option<Job>> {
+    pub fn next_job(
+        &self, stages: &[&str], force: bool, video: Option<&str>,
+    ) -> rusqlite::Result<Option<Job>> {
         let con = self.con()?;
+        // Reaper: a job left `running` by a killed process for longer than
+        // DEFAB_JOB_STALE_S (default 600) goes back to pending, so `run`
+        // always resumes. claim() stamps finished_at, so fresh claims are safe.
+        con.execute(
+            "UPDATE jobs SET status='pending' WHERE status='running' AND finished_at IS NOT NULL \
+             AND ?1 - finished_at > ?2",
+            params![now(), stale_running_s()],
+        )?;
+        // A job claimed by *this* runner is `running` with a fresh claim time;
+        // to keep that from being reaped we stamp claim time into finished_at
+        // on claim (see claim()). Here we only pick pending/failed.
         for stage in stages {
-            let row = con
-                .query_row(
-                    "SELECT video_id, stage, status, attempts, last_error, output_path FROM jobs \
-                     WHERE stage=?1 AND (status='pending' OR (?2=1 AND status='failed' AND attempts<3)) \
-                     ORDER BY rowid LIMIT 1",
-                    params![stage, force as i64],
-                    |r| {
-                        Ok(Job {
-                            video_id: r.get(0)?,
-                            stage: r.get(1)?,
-                            status: r.get(2)?,
-                            attempts: r.get(3)?,
-                            last_error: r.get(4)?,
-                            output_path: r.get(5)?,
-                        })
-                    },
-                )
-                .optional()?;
+            let row = match video {
+                Some(v) => con
+                    .query_row(
+                        "SELECT video_id, stage, status, attempts, last_error, output_path FROM jobs \
+                         WHERE stage=?1 AND video_id=?2 \
+                         AND (status='pending' OR (?3=1 AND status='failed' AND attempts<3)) \
+                         ORDER BY rowid LIMIT 1",
+                        params![stage, v, force as i64],
+                        map_job,
+                    )
+                    .optional()?,
+                None => con
+                    .query_row(
+                        "SELECT video_id, stage, status, attempts, last_error, output_path FROM jobs \
+                         WHERE stage=?1 AND (status='pending' OR (?2=1 AND status='failed' AND attempts<3)) \
+                         ORDER BY rowid LIMIT 1",
+                        params![stage, force as i64],
+                        map_job,
+                    )
+                    .optional()?,
+            };
             if row.is_some() {
                 return Ok(row);
             }
@@ -167,13 +183,19 @@ impl Ledger {
         Ok(None)
     }
 
-    pub fn claim(&self, video_id: &str, stage: &str) -> rusqlite::Result<()> {
+    pub fn claim(&self, video_id: &str, stage: &str) -> rusqlite::Result<bool> {
         let con = self.con()?;
-        con.execute(
-            "UPDATE jobs SET status='running', attempts=attempts+1 WHERE video_id=?1 AND stage=?2",
-            params![video_id, stage],
+        // Conditional claim: only a job that is still claimable (pending, or
+        // failed within the attempt cap — surfaced by next_job(force)) can be
+        // claimed, and the UPDATE flips it to running, so two concurrent
+        // runners can never grab the same job.
+        let n = con.execute(
+            "UPDATE jobs SET status='running', attempts=attempts+1, finished_at=?3 \
+             WHERE video_id=?1 AND stage=?2 \
+             AND (status='pending' OR (status='failed' AND attempts<3))",
+            params![video_id, stage, now()],
         )?;
-        Ok(())
+        Ok(n > 0)
     }
 
     pub fn finish(
@@ -253,6 +275,15 @@ impl Ledger {
         Ok(())
     }
 
+    pub fn delete_auto_labels(&self, video_id: &str) -> rusqlite::Result<()> {
+        let con = self.con()?;
+        con.execute(
+            "DELETE FROM labels WHERE video_id=?1 AND source='auto'",
+            params![video_id],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_human_label(&self, video_id: &str, segment_index: i64, kind: &str, class: &str)
         -> rusqlite::Result<()> {
         let con = self.con()?;
@@ -313,4 +344,22 @@ pub fn now() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+fn stale_running_s() -> f64 {
+    std::env::var("DEFAB_JOB_STALE_S")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(600.0)
+}
+
+fn map_job(r: &rusqlite::Row) -> rusqlite::Result<Job> {
+    Ok(Job {
+        video_id: r.get(0)?,
+        stage: r.get(1)?,
+        status: r.get(2)?,
+        attempts: r.get(3)?,
+        last_error: r.get(4)?,
+        output_path: r.get(5)?,
+    })
 }

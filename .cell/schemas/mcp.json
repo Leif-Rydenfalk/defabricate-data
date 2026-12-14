@@ -1,0 +1,63 @@
+{
+  "name": "defabricate-footage",
+  "version": "0.1.0",
+  "description": "Technician footage to labeled robot-training data (ingest/transcribe/segment/label/review/export).",
+  "tools": [
+    {
+      "name": "ingest",
+      "description": "Register footage from local paths or pull new uploads from admin.defabricate.com.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {"type": "array", "items": {"type": "string"}},
+          "technician": {"type": "string"},
+          "device": {"type": "string"},
+          "from_admin": {"type": "boolean"}
+        }
+      }
+    },
+    {
+      "name": "run",
+      "description": "Process the resumable stage queue (probe/transcode/transcribe/segment/frames/quality/label).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "stage": {"type": "string"},
+          "video": {"type": "string"},
+          "limit": {"type": "integer", "default": 1000},
+          "force": {"type": "boolean", "default": false}
+        }
+      }
+    },
+    {
+      "name": "status",
+      "description": "Ledger counts and per-video stage states.",
+      "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+      "name": "review",
+      "description": "Build human review pages for fully processed videos.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {"video": {"type": "string"}}
+      }
+    },
+    {
+      "name": "export",
+      "description": "Export robot-training datasets (lerobot episodes, coco, transcripts, vqa).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": {"type": "string", "enum": ["lerobot", "coco", "transcripts", "vqa", "all"], "default": "all"},
+          "out": {"type": "string"},
+          "min_confidence": {"type": "number", "default": 0.4}
+        }
+      }
+    },
+    {
+      "name": "verify",
+      "description": "Check every done job's artifact exists on disk.",
+      "inputSchema": {"type": "object", "properties": {}}
+    }
+  ]
+}

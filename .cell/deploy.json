@@ -9,11 +9,10 @@
       "mode": "cli",
       "entrypoint": "target/release/defabricate-footage",
       "env": {
-        "DEFAB_DATA_ROOT": "~/dev/defabricate-data",
-        "DEFAB_WHISPER_MODEL": "~/.cache/whisper/ggml-small.bin"
+        "DEFAB_DATA_ROOT": "~/dev/defabricate-data"
       },
       "cron": [],
-      "notes": "Run on demand: ingest -> run -> review -> export. Long transcode/whisper jobs may be offloaded to foreman-ops-1 or leif-desk when the MacBook is busy (batch_offload tier rule)."
+      "notes": "Run on demand: ingest -> run -> review -> export. Whisper model is resolved at runtime ($DEFAB_WHISPER_MODEL, else best of ~/.cache/whisper/{small,base,tiny}.bin) so no model file is pinned here. Long transcode/whisper jobs may be offloaded to foreman-ops-1 or leif-desk when the MacBook is busy (batch_offload tier rule)."
     }
   ]
 }

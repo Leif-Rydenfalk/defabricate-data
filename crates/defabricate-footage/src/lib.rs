@@ -152,11 +152,18 @@ impl Cell {
         let mut ran = 0u32;
         loop {
             if ran >= limit { break; }
-            let Some(job) = ledger.next_job(&order, force).map_err(|e| e.to_string())? else { break };
-            if let Some(v) = video_filter {
-                if job.video_id != v { continue; }
+            // The video filter goes into the SQL: never hand back a job we
+            // would skip, so the loop cannot spin on another video's work.
+            let Some(job) = ledger
+                .next_job(&order, force, video_filter)
+                .map_err(|e| e.to_string())?
+            else { break };
+            let claimed = ledger.claim(&job.video_id, &job.stage).map_err(|e| e.to_string())?;
+            // claim is conditional: if another concurrent runner owns it now,
+            // skip without running (and without counting it).
+            if !claimed {
+                continue;
             }
-            ledger.claim(&job.video_id, &job.stage).map_err(|e| e.to_string())?;
             let result = self.run_stage(&job.video_id, &job.stage);
             match result {
                 Ok((status, output, error)) => {
@@ -254,6 +261,9 @@ impl Cell {
                     Ok(p) => read_json(&p)?,
                     Err(_) => Vec::new(),
                 };
+                // Idempotent: a re-run replaces this video's auto labels
+                // instead of accumulating duplicates (human labels stay).
+                ledger.delete_auto_labels(video_id).map_err(|e| e.to_string())?;
                 let n = label::auto_label(&ledger, video_id, &steps, &transcript.segments, &frames)?;
                 Ok(("done".into(), Some(json!({"labels_written": n}).to_string()), None))
             }

@@ -62,11 +62,11 @@ fn job_lifecycle_and_idempotency() {
     let l = tmp_ledger("lifecycle");
     l.add_video(&video("v1")).unwrap();
     l.queue_stages("v1", &STAGES).unwrap();
-    let j = l.next_job(&["probe"], false).unwrap().expect("probe pending");
+    let j = l.next_job(&["probe"], false, None).unwrap().expect("probe pending");
     assert_eq!(j.video_id, "v1");
-    l.claim("v1", "probe").unwrap();
+    assert!(l.claim("v1", "probe").unwrap(), "first claim wins");
     l.finish("v1", "probe", "done", Some("/tmp/o"), None).unwrap();
-    assert!(l.next_job(&["probe"], false).unwrap().is_none(), "done is not re-run");
+    assert!(l.next_job(&["probe"], false, None).unwrap().is_none(), "done is not re-run");
     assert_eq!(l.job("v1", "probe").unwrap().unwrap().status, "done");
 }
 
@@ -76,12 +76,99 @@ fn failed_retried_up_to_3() {
     l.add_video(&video("v2")).unwrap();
     l.queue_stages("v2", &["probe"]).unwrap();
     for _ in 0..3 {
-        l.claim("v2", "probe").unwrap();
+        assert!(l.claim("v2", "probe").unwrap());
         l.finish("v2", "probe", "failed", None, Some("boom")).unwrap();
     }
-    assert!(l.next_job(&["probe"], true).unwrap().is_none(), "3 attempts exhausted");
+    assert!(l.next_job(&["probe"], true, None).unwrap().is_none(), "3 attempts exhausted");
     // without force, failed jobs are not picked up either
-    assert!(l.next_job(&["probe"], false).unwrap().is_none());
+    assert!(l.next_job(&["probe"], false, None).unwrap().is_none());
+}
+
+#[test]
+fn conditional_claim_blocks_double_runners() {
+    let l = tmp_ledger("claim-race");
+    l.add_video(&video("v4")).unwrap();
+    l.queue_stages("v4", &["probe"]).unwrap();
+    assert!(l.claim("v4", "probe").unwrap(), "first runner claims");
+    assert!(!l.claim("v4", "probe").unwrap(), "second runner cannot claim the same job");
+}
+
+#[test]
+fn stale_running_job_is_reaped_to_pending() {
+    let l = tmp_ledger("reaper");
+    l.add_video(&video("v5")).unwrap();
+    l.queue_stages("v5", &["probe"]).unwrap();
+    // simulate a kill mid-stage: claim, then backdate the claim time
+    assert!(l.claim("v5", "probe").unwrap());
+    {
+        let con = rusqlite::Connection::open(l.path.clone()).unwrap();
+        con.execute(
+            "UPDATE jobs SET finished_at = finished_at - 10000 WHERE video_id='v5'",
+            [],
+        ).unwrap();
+    }
+    std::env::set_var("DEFAB_JOB_STALE_S", "600");
+    let j = l.next_job(&["probe"], false, None).unwrap().expect("reaped to pending");
+    assert_eq!(j.video_id, "v5");
+    std::env::remove_var("DEFAB_JOB_STALE_S");
+}
+
+#[test]
+fn video_filter_never_returns_other_videos_jobs() {
+    let l = tmp_ledger("filter");
+    l.add_video(&video("va")).unwrap();
+    l.add_video(&video("vb")).unwrap();
+    l.queue_stages("va", &["probe"]).unwrap();
+    l.queue_stages("vb", &["probe"]).unwrap();
+    let j = l.next_job(&["probe"], false, Some("vb")).unwrap().expect("vb job");
+    assert_eq!(j.video_id, "vb");
+    // asking only for a video with no pending job returns None, not va's job
+    assert!(l.next_job(&["probe"], false, Some("vc")).unwrap().is_none());
+}
+
+#[test]
+fn safe_id_strips_path_escapes() {
+    // admin ids are external input; they must never escape store/footage/
+    assert_eq!(defabricate_footage::admin_pull::safe_id("../../etc"), "etc");
+    assert_eq!(defabricate_footage::admin_pull::safe_id("abc/def"), "abcdef");
+    assert_eq!(defabricate_footage::admin_pull::safe_id("héllo★"), "hllo");
+    assert_eq!(defabricate_footage::admin_pull::safe_id(""), "admin");
+    assert_eq!(defabricate_footage::admin_pull::safe_id(&"a".repeat(100)).len(), 16);
+}
+
+#[test]
+fn review_server_refuses_path_traversal() {
+    let dir = std::env::temp_dir().join(format!("defab-rev-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let outside = std::env::temp_dir().join("defab-outside.html");
+    std::fs::write(&outside, b"secret").unwrap();
+    // the traversal guard must reject anything resolving outside reviews_dir
+    assert!(!defabricate_footage::review::under(&dir, &outside));
+    let inside = dir.join("ok.html");
+    std::fs::write(&inside, b"ok").unwrap();
+    assert!(defabricate_footage::review::under(&dir, &inside));
+    let _ = std::fs::remove_file(&outside);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn label_rerun_replaces_auto_not_duplicates() {
+    let l = tmp_ledger("dedup");
+    l.add_video(&video("v6")).unwrap();
+    let mut lab = defabricate_footage::ledger::Label {
+        id: 0, video_id: "v6".into(), segment_index: 0,
+        t_start: Some(0.0), t_end: Some(1.0),
+        kind: "action".into(), class: "clean".into(), confidence: 0.9,
+        source: "auto".into(), reviewer: None, bbox: None,
+        narration: None, frame_path: None,
+    };
+    l.add_label(&lab).unwrap();
+    l.add_label(&lab).unwrap(); // simulate a duplicate from a re-run
+    assert_eq!(l.labels(Some("v6"), Some("auto")).unwrap().len(), 2);
+    l.delete_auto_labels("v6").unwrap();
+    l.add_label(&lab).unwrap();
+    assert_eq!(l.labels(Some("v6"), Some("auto")).unwrap().len(), 1);
 }
 
 #[test]
@@ -205,6 +292,25 @@ fn e2e_footage_to_labeled_export() {
     assert!(stats.videos >= 1, "quality-passed clip should export, stats={stats:?}");
     assert!(out.join("manifest.json").exists(), "manifest.json missing");
     assert!(out.join("episodes.jsonl").exists(), "episodes.jsonl missing");
+
+    // export CONTENTS, not just file existence: the episode must carry the
+    // narration instruction and at least one part/action from the vocab.
+    let episodes = std::fs::read_to_string(out.join("episodes.jsonl")).unwrap();
+    assert!(episodes.contains("instruction"), "episode missing instruction field");
+    assert!(
+        episodes.contains("battery") || episodes.contains("fan") || episodes.contains("clean"),
+        "episode missing expected part/action labels: {episodes}"
+    );
+    let vqa = std::fs::read_to_string(out.join("vqa.jsonl")).unwrap();
+    assert!(vqa.contains("technician"), "vqa.jsonl missing QA pairs");
+
+    // review page builds and references frames over http (file:// is blocked
+    // by browsers from http origins — the regression this guards).
+    let built = cell.review(Some(&registered[0])).unwrap();
+    assert_eq!(built.len(), 1, "review page should build for a processed video");
+    let page = std::fs::read_to_string(&built[0]).unwrap();
+    assert!(page.contains("/frame/"), "review page should serve frames over http");
+    assert!(!page.contains("file://"), "review page must not use file:// images");
 
     let (ok, problems) = cell.verify().unwrap();
     assert!(ok, "verify failed: {problems:?}");

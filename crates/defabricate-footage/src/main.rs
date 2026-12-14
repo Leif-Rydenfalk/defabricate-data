@@ -99,7 +99,12 @@ fn cli(cmd: &str, args: &[String]) -> Result<(), String> {
 }
 
 fn review_serve(c: &Cell, port: u16, ledger: &ledger::Ledger) -> Result<(), String> {
-    defabricate_footage::review::serve(&c.cfg.reviews(), ledger, port)
+    defabricate_footage::review::serve(
+        &c.cfg.reviews(),
+        &c.cfg.artifacts().root,
+        ledger,
+        port,
+    )
 }
 
 use defabricate_footage::ledger;

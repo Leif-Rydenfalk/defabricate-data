@@ -25,7 +25,10 @@ fn run(cmd: &mut Command) -> Result<std::process::Output, String> {
 
 /// The proxy must cap BOTH dimensions: headband footage is often portrait
 /// (1080x1920), and a width-only cap would leave it 1080x1920 — no saving.
-const PROXY_SCALE: &str = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,fps=15";
+/// `force_divisible_by=2` keeps both output dims even so libx264 never rejects
+/// the proxy (a 1080x1920 portrait caps to 404x720, an even width).
+const PROXY_SCALE: &str =
+    "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=15";
 
 fn env_timeout(key: &str, default: u64) -> std::time::Duration {
     std::env::var(key)
@@ -127,25 +130,54 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
 }
 
 /// One normalizing pass: 720p/15fps proxy + 16 kHz mono wav. Everything
-/// downstream reads only these.
-pub fn transcode(source: &Path, arts: &Artifacts, work: &Path) -> Result<(PathBuf, PathBuf), String> {
+/// downstream reads only these. The transcode timeout scales with input
+/// duration (hours of footage must not hit a fixed 30-min ceiling).
+/// Audio is optional: a video-only source (or one whose audio stream fails)
+/// yields `None` for audio instead of failing the whole transcode — the
+/// quality gate then marks the clip `no_audio` and export skips it.
+pub fn transcode(
+    source: &Path, arts: &Artifacts, work: &Path,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
     fs_create_all(work)?;
+    let p = probe(source)?;
+    let duration = p.duration_s;
+    let timeout = match std::env::var("DEFAB_FFMPEG_TIMEOUT_S").ok().and_then(|s| s.parse().ok()) {
+        Some(secs) => std::time::Duration::from_secs(secs),
+        None => std::time::Duration::from_secs((1800.0 + duration.max(0.0) * 2.0) as u64),
+    };
     let proxy_tmp = work.join("proxy.mp4");
-    run(Command::new(ffmpeg()).args([
-        "-y", "-v", "error", "-i", &source.to_string_lossy(),
-        "-vf", PROXY_SCALE,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an",
-        &proxy_tmp.to_string_lossy(),
-    ]))?;
-    let audio_tmp = work.join("audio.wav");
-    run(Command::new(ffmpeg()).args([
-        "-y", "-v", "error", "-i", &source.to_string_lossy(),
-        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-        &audio_tmp.to_string_lossy(),
-    ]))?;
+    run_with_timeout(
+        Command::new(ffmpeg()).args([
+            "-y", "-v", "error", "-i", &source.to_string_lossy(),
+            "-vf", PROXY_SCALE,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an",
+            &proxy_tmp.to_string_lossy(),
+        ]),
+        timeout,
+    )?;
     let (_, proxy) = arts.put(&proxy_tmp, "proxy").map_err(|e| e.to_string())?;
-    let (_, audio) = arts.put(&audio_tmp, "audio").map_err(|e| e.to_string())?;
-    Ok((proxy, audio))
+    if !p.has_audio {
+        return Ok((proxy, None));
+    }
+    let audio_tmp = work.join("audio.wav");
+    match run_with_timeout(
+        Command::new(ffmpeg()).args([
+            "-y", "-v", "error", "-i", &source.to_string_lossy(),
+            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+            &audio_tmp.to_string_lossy(),
+        ]),
+        timeout,
+    ) {
+        Ok(_) => {
+            let (_, audio) = arts.put(&audio_tmp, "audio").map_err(|e| e.to_string())?;
+            Ok((proxy, Some(audio)))
+        }
+        Err(e) => {
+            // declared audio but extraction failed: continue without it
+            eprintln!("audio extraction failed ({e}); continuing video-only");
+            Ok((proxy, None))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

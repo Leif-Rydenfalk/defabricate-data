@@ -11,6 +11,7 @@ pub mod label;
 pub mod ledger;
 pub mod review;
 pub mod stages;
+pub mod validate;
 pub mod vocab;
 
 use content::Artifacts;
@@ -204,8 +205,21 @@ impl Cell {
             }
 
             "transcribe" => {
-                let audio = self.prev_output(video_id, "transcode")?;
-                let audio = json_path(&audio, "audio")?;
+                // video-only footage: an empty transcript is the honest result
+                let audio: Option<PathBuf> =
+                    json_path(&self.prev_output(video_id, "transcode")?, "audio").ok();
+                let Some(audio) = audio else {
+                    let empty = stages::Transcript {
+                        model: "none".into(),
+                        language: None,
+                        segments: Vec::new(),
+                    };
+                    let (_d, dest) = arts.write_bytes(
+                        "transcript",
+                        &serde_json::to_vec_pretty(&empty).unwrap(),
+                    ).map_err(|e| e.to_string())?;
+                    return Ok(("done".into(), Some(dest.to_string_lossy().to_string()), None));
+                };
                 let (dest, _t) = stages::transcribe(&audio, &arts)?;
                 Ok(("done".into(), Some(dest.to_string_lossy().to_string()), None))
             }
@@ -409,6 +423,31 @@ impl Cell {
             built.push(path.to_string_lossy().to_string());
         }
         Ok(built)
+    }
+
+    /// LLM-validate transcribed videos: label precision/recall + trainability.
+    pub fn validate(
+        &self, video_filter: Option<&str>, llm_url: Option<&str>, model: Option<&str>,
+    ) -> Result<(Vec<validate::ValidateReport>, Vec<String>), String> {
+        let ledger = self.cfg.ledger();
+        let vids: Vec<String> = match video_filter {
+            Some(v) => vec![v.to_string()],
+            None => ledger.videos().map_err(|e| e.to_string())?
+                .into_iter().map(|v| v.id).collect(),
+        };
+        let mut reports = Vec::new();
+        let mut failures = Vec::new();
+        for vid in vids {
+            match validate::validate_video(&ledger, &vid, llm_url, model) {
+                Ok(report) => {
+                    let path = validate::write_report(&ledger, &report)?;
+                    let _ = path;
+                    reports.push(report);
+                }
+                Err(e) => failures.push(format!("{}: {e}", &vid[..8.min(vid.len())])),
+            }
+        }
+        Ok((reports, failures))
     }
 }
 

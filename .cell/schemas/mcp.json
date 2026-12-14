@@ -9,10 +9,21 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "paths": {"type": "array", "items": {"type": "string"}},
-          "technician": {"type": "string"},
-          "device": {"type": "string"},
-          "from_admin": {"type": "boolean"}
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "technician": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "from_admin": {
+            "type": "boolean"
+          }
         }
       }
     },
@@ -22,24 +33,41 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "stage": {"type": "string"},
-          "video": {"type": "string"},
-          "limit": {"type": "integer", "default": 1000},
-          "force": {"type": "boolean", "default": false}
+          "stage": {
+            "type": "string"
+          },
+          "video": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "default": 1000
+          },
+          "force": {
+            "type": "boolean",
+            "default": false
+          }
         }
       }
     },
     {
       "name": "status",
       "description": "Ledger counts and per-video stage states.",
-      "inputSchema": {"type": "object", "properties": {}}
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
     },
     {
       "name": "review",
       "description": "Build human review pages for fully processed videos.",
       "inputSchema": {
         "type": "object",
-        "properties": {"video": {"type": "string"}}
+        "properties": {
+          "video": {
+            "type": "string"
+          }
+        }
       }
     },
     {
@@ -48,16 +76,52 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "format": {"type": "string", "enum": ["lerobot", "coco", "transcripts", "vqa", "all"], "default": "all"},
-          "out": {"type": "string"},
-          "min_confidence": {"type": "number", "default": 0.4}
+          "format": {
+            "type": "string",
+            "enum": [
+              "lerobot",
+              "coco",
+              "transcripts",
+              "vqa",
+              "all"
+            ],
+            "default": "all"
+          },
+          "out": {
+            "type": "string"
+          },
+          "min_confidence": {
+            "type": "number",
+            "default": 0.4
+          }
         }
       }
     },
     {
       "name": "verify",
       "description": "Check every done job's artifact exists on disk.",
-      "inputSchema": {"type": "object", "properties": {}}
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "validate",
+      "description": "LLM validation of pipeline output: label precision/recall + trainability, judged by Qwen (or any OpenAI-compatible endpoint).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "video": {
+            "type": "string"
+          },
+          "llm_url": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      }
     }
   ]
 }

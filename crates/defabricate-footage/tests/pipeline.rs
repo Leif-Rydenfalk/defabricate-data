@@ -127,13 +127,23 @@ fn video_filter_never_returns_other_videos_jobs() {
 }
 
 #[test]
-fn safe_id_strips_path_escapes() {
-    // admin ids are external input; they must never escape store/footage/
-    assert_eq!(defabricate_footage::admin_pull::safe_id("../../etc"), "etc");
-    assert_eq!(defabricate_footage::admin_pull::safe_id("abc/def"), "abcdef");
-    assert_eq!(defabricate_footage::admin_pull::safe_id("héllo★"), "hllo");
-    assert_eq!(defabricate_footage::admin_pull::safe_id(""), "admin");
-    assert_eq!(defabricate_footage::admin_pull::safe_id(&"a".repeat(100)).len(), 16);
+fn safe_id_strips_path_escapes_and_is_collision_free() {
+    // admin ids are external input; they must never escape store/footage/,
+    // and two distinct ids must never map to the same directory.
+    let a = defabricate_footage::admin_pull::safe_id("../../etc");
+    let b = defabricate_footage::admin_pull::safe_id("../../etx");
+    assert!(!a.contains('/') && !a.contains('.'), "no path chars: {a}");
+    assert_ne!(a, b, "distinct ids must not collide");
+    assert!(defabricate_footage::admin_pull::safe_id("").starts_with("admin-"));
+    assert!(defabricate_footage::admin_pull::safe_id(&"x".repeat(100)).len() <= 25);
+}
+
+#[test]
+fn url_guard_refuses_internal_targets() {
+    use defabricate_footage::admin_pull::url_allowed;
+    assert!(url_allowed("https://cdn.example.com/v.mp4"));
+    assert!(!url_allowed("http://169.254.169.254/latest/meta-data"));
+    assert!(!url_allowed("http://127.0.0.1:8797/secret"));
 }
 
 #[test]
@@ -212,6 +222,36 @@ fn ingest_is_idempotent_on_same_bytes() {
     l.add_video(&video(&digest)).unwrap();
     assert!(l.video(&digest).unwrap().is_some());
     assert!(l.video(&digest).unwrap().is_some()); // second "ingest" finds it
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Portrait headband footage (1080x1920) must transcode to an EVEN-dimension
+/// proxy — libx264 rejects odd widths, which is exactly how the first
+/// "portrait-safe" scale fix broke the client's primary footage orientation.
+#[test]
+fn portrait_transcode_makes_even_proxy() {
+    if std::env::var("DEFAB_TEST_E2E").ok().as_deref() != Some("1") {
+        return;
+    }
+    if !std::process::Command::new("which").arg("ffmpeg").output().map(|o| o.status.success()).unwrap_or(false) {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("defab-portrait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let clip = dir.join("portrait.mp4");
+    let mk = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi",
+               "-i", "testsrc2=size=1080x1920:rate=15:duration=3",
+               "-c:v", "libx264", "-preset", "ultrafast", clip.to_str().unwrap()])
+        .status().unwrap();
+    assert!(mk.success(), "ffmpeg portrait clip failed");
+    let arts = defabricate_footage::content::Artifacts::new(dir.join("artifacts"));
+    let (proxy, _audio) = defabricate_footage::stages::transcode(&clip, &arts, &dir.join("work")).unwrap();
+    let p = defabricate_footage::stages::probe(&proxy).unwrap();
+    assert_eq!(p.width % 2, 0, "proxy width must be even for libx264, got {}", p.width);
+    assert_eq!(p.height % 2, 0, "proxy height must be even for libx264, got {}", p.height);
+    assert!(p.height <= 720, "proxy must be capped, got {}x{}", p.width, p.height);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

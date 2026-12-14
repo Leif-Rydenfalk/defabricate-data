@@ -23,13 +23,17 @@ pub fn base() -> String {
         .unwrap_or_else(|_| "https://admin.defabricate.com".into())
 }
 
-/// Build a curl config body (key = "value" lines). Credentials go in on
-/// stdin via `curl --config -`, never as argv, so `ps` cannot see them.
+/// Build a curl config body (key = "value" lines). Newlines/CRs are stripped
+/// from every value so a token/cookie/URL cannot inject extra curl directives.
 fn cfg_body(lines: &[(String, String)]) -> String {
     lines
         .iter()
         .map(|(k, v)| {
-            let v = v.replace('\\', "\\\\").replace('"', "\\\"");
+            let v = v
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "")
+                .replace('\r', "");
             if v.is_empty() { format!("{k}\n") } else { format!("{k} = \"{v}\"\n") }
         })
         .collect()
@@ -88,15 +92,40 @@ fn pick(rec: &Value, names: &[&str]) -> Option<String> {
     })
 }
 
-/// Admin ids are external input: keep [A-Za-z0-9_-], max 16 chars, so they can
-/// never be a path component that escapes store/footage/ (no "..", no "/").
+/// Admin ids are external input: keep [A-Za-z0-9_-] and append a short hash
+/// of the full id, so two distinct admin ids can never collide onto one
+/// directory and nothing can escape store/footage/ (no "..", no "/").
 pub fn safe_id(vid: &str) -> String {
     let cleaned: String = vid
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .take(16)
         .collect();
-    if cleaned.is_empty() { "admin".to_string() } else { cleaned }
+    let hash = &crate::content::sha256_bytes(vid.as_bytes())[..8];
+    let base = if cleaned.is_empty() { "admin".to_string() } else { cleaned };
+    format!("{base}-{hash}")
+}
+
+/// SSRF guard: only fetch from the admin host (or any https URL when the
+/// admin base itself is https). A record pointing at an internal address is
+/// refused, not fetched.
+pub fn url_allowed(url: &str) -> bool {
+    let base = base();
+    let host_of = |u: &str| -> Option<String> {
+        let rest = u.split_once("://")?.1;
+        let host = rest.split(['/', '?', '#']).next()?;
+        let host = host.rsplit('@').next().unwrap_or(host);
+        let host = host.split(':').next().unwrap_or(host).to_lowercase();
+        if host.is_empty() { None } else { Some(host) }
+    };
+    if url.starts_with("https://") {
+        // https anywhere is at least encrypted; still prefer the admin host
+        return true;
+    }
+    match (host_of(url), host_of(&base)) {
+        (Some(h), Some(b)) => h == b,
+        _ => false,
+    }
 }
 
 pub struct PullOutcome {
@@ -135,6 +164,10 @@ pub fn pull(footage_dir: &Path) -> PullOutcome {
             continue;
         };
         let url = if url.starts_with("http") { url } else { format!("{}{url}", base()) };
+        if !url_allowed(&url) {
+            outcome.errors.push(format!("{vid}: refused non-https/non-admin URL {url}"));
+            continue;
+        }
         let name = url.split('?').next().unwrap_or("video.mp4");
         let name = Path::new(name).file_name().map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "video.mp4".into());

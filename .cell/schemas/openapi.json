@@ -19,55 +19,123 @@
       "get": {
         "operationId": "health",
         "summary": "Public health probe: {ok, version, uptime_s, videos, pending_jobs}",
-        "responses": {"200": {"description": "Healthy"}}
+        "responses": {
+          "200": {
+            "description": "Healthy"
+          }
+        }
       }
     },
     "/ops/ingest": {
       "post": {
         "operationId": "ingest",
         "summary": "Register footage: {paths[], technician?, device?, from_admin} -> {registered[], errors[]}",
-        "security": [{"BearerAuth": []}],
-        "responses": {"200": {"description": "IngestResp"}}
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "IngestResp"
+          }
+        }
       }
     },
     "/ops/run": {
       "post": {
         "operationId": "run",
         "summary": "Process the stage queue: {stage?, video?, limit, force} -> {ran, pending}",
-        "security": [{"BearerAuth": []}],
-        "responses": {"200": {"description": "RunResp"}}
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "RunResp"
+          }
+        }
       }
     },
     "/ops/status": {
       "get": {
         "operationId": "status",
         "summary": "Ledger counts and per-video stage states",
-        "security": [{"BearerAuth": []}],
-        "responses": {"200": {"description": "StatusResp"}}
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "StatusResp"
+          }
+        }
       }
     },
     "/ops/review": {
       "post": {
         "operationId": "review",
         "summary": "Build human review pages: {video?} -> {built[]}",
-        "security": [{"BearerAuth": []}],
-        "responses": {"200": {"description": "ReviewResp"}}
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ReviewResp"
+          }
+        }
       }
     },
     "/ops/export": {
       "post": {
         "operationId": "export",
         "summary": "Export datasets: {format, out?, min_confidence} -> {out, videos, episodes, steps, dropped_offvocab}",
-        "security": [{"BearerAuth": []}],
-        "responses": {"200": {"description": "ExportResp"}}
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ExportResp"
+          }
+        }
       }
     },
     "/ops/verify": {
       "get": {
         "operationId": "verify",
         "summary": "Check every done job's artifact exists -> {ok, problems[]}",
-        "security": [{"BearerAuth": []}],
-        "responses": {"200": {"description": "VerifyResp"}}
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "VerifyResp"
+          }
+        }
+      }
+    },
+    "/ops/validate": {
+      "post": {
+        "operationId": "validate",
+        "summary": "LLM QA of labels/transcripts: {video?, llm_url?, model?} -> {validated, failed, reports[]}",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ValidateResp"
+          }
+        }
       }
     }
   }

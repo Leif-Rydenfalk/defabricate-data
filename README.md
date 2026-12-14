@@ -29,7 +29,10 @@ retraining, **transcripts** JSONL, **vqa** QA pairs for VLA pretraining.
 Honest limit, stated in every manifest: footage-only data has no joint
 trajectories. It teaches the robot *what to do, in what order, on what parts* —
 not motor control. Motor control comes from the twin and the real arm
-(`~/dev/robot-disassembly`, PCE benchmark).
+(`~/dev/robot-disassembly`, PCE benchmark). The target policy is **VLA-JEPA**
+(Meta/LeRobot's small JEPA vision-language-action model, Qwen3-VL backbone) —
+see [docs/VLA-JEPA.md](docs/VLA-JEPA.md) for how this data feeds it and how
+`validate` QA's the labels with Qwen itself.
 
 ## Build & run
 
@@ -45,6 +48,7 @@ $B review                                 # build HTML review pages
 $B review-serve --port 8797               # humans label; source=human beats auto
 $B export --format all
 $B verify
+$B validate                               # LLM QA of labels (Qwen by default)
 $B serve                                  # the ce-wire door (what cell.toml runs)
 ```
 
@@ -59,6 +63,8 @@ under `store/artifacts/` — re-running never duplicates bytes.
 | `DEFAB_DATA_ROOT` | where store/ and exports/ live | repo root |
 | `DEFAB_WHISPER_MODEL` | ggml model for narration | `~/.cache/whisper/ggml-small.bin` |
 | `DEFAB_DETECTOR_URL` | part-detector endpoint (JSON in/out) | off — narration-only labels |
+| `DEFAB_LLM_URL` | OpenAI-compatible endpoint for `validate` | Qwen on debian `:8084` (LAN→Tailscale→localhost) |
+| `DEFAB_LLM_MODEL` | model name for `validate` | `qwen3-4b` |
 | `DEFAB_ADMIN_BASE` | admin backend | `https://admin.defabricate.com` |
 | `DEFAB_ADMIN_TOKEN` | bearer token for `/api/videos` pull | off |
 | `DEFAB_FFMPEG` / `DEFAB_FFPROBE` / `DEFAB_WHISPER` | tool overrides | PATH |

@@ -20,6 +20,9 @@ ce_wire::api! {
         pub struct VerifyResp { pub ok: bool, pub problems: Vec<String> }
         pub struct ReviewReq { pub video: Option<String> }
         pub struct ReviewResp { pub built: Vec<String> }
+        pub struct ValidateReq { pub video: Option<String>, pub llm_url: Option<String>, pub model: Option<String> }
+        pub struct ValidateSummary { pub video_id: String, pub score: u32, pub would_train_on_this: bool, pub missed: u32, pub wrong: u32, pub report_path: String }
+        pub struct ValidateResp { pub validated: u32, pub failed: u32, pub reports: Vec<ValidateSummary> }
         pub enum FootageError { Invalid(String), Failed(String) }
     }
     ops {
@@ -30,5 +33,6 @@ ce_wire::api! {
         5 => ExportOp(ExportReq) -> Result<ExportResp, FootageError>, needs "defabricate.footage:export";
         6 => VerifyOp(()) -> VerifyResp, needs "defabricate.footage:status";
         7 => ReviewOp(ReviewReq) -> ReviewResp, needs "defabricate.footage:review";
+        8 => ValidateOp(ValidateReq) -> Result<ValidateResp, FootageError>, needs "defabricate.footage:validate";
     }
 }

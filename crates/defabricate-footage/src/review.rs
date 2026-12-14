@@ -37,6 +37,11 @@ fn token(reviews_dir: &Path) -> String {
     let h2 = ns() ^ h.rotate_left(29);
     let t = format!("{h:016x}{h2:016x}");
     std::fs::write(&p, &t).ok();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
     t
 }
 
@@ -133,6 +138,40 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+/// Read a full HTTP request: headers up to \r\n\r\n, then exactly
+/// Content-Length bytes of body (a single fixed buffer would truncate large
+/// or split POSTs). Capped at 1 MiB.
+fn read_request(stream: &mut TcpStream) -> std::io::Result<String> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 { break; }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > 1_048_576 { break; }
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+    }
+    let text = String::from_utf8_lossy(&buf).to_string();
+    if let Some(pos) = text.find("\r\n\r\n") {
+        let headers = &text[..pos];
+        let content_length: usize = headers
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                if k.eq_ignore_ascii_case("content-length") { v.trim().parse().ok() } else { None }
+            })
+            .unwrap_or(0);
+        let mut have = buf.len().saturating_sub(pos + 4);
+        while have < content_length && buf.len() <= 1_048_576 {
+            let n = stream.read(&mut chunk)?;
+            if n == 0 { break; }
+            buf.extend_from_slice(&chunk[..n]);
+            have += n;
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).to_string())
+}
+
 /// True when `candidate` resolves to a path under `root` (no traversal).
 pub fn under(root: &Path, candidate: &Path) -> bool {
     let cand = candidate.canonicalize().unwrap_or_else(|_| candidate.to_path_buf());
@@ -153,9 +192,10 @@ pub fn serve(reviews_dir: &Path, artifacts_root: &Path, ledger: &Ledger, port: u
 fn handle(
     mut stream: TcpStream, reviews_dir: &Path, artifacts_root: &Path, ledger: &Ledger,
 ) -> std::io::Result<()> {
-    let mut buf = [0u8; 16384];
-    let n = stream.read(&mut buf)?;
-    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+    let req = match read_request(&mut stream) {
+        Ok(r) => r,
+        Err(_) => return Ok(()),
+    };
     let mut lines = req.lines();
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split(' ');
@@ -244,6 +284,11 @@ fn record_label(body: &str, ledger: &Ledger, reviews_dir: &Path) -> Result<(), S
         return Err("bad or missing token".into());
     }
     let video_id = v["video_id"].as_str().ok_or("video_id required")?;
+    // Reject labels for videos that are not in the ledger: junk rows would
+    // otherwise pollute every export.
+    if ledger.video(video_id).map_err(|e| e.to_string())?.is_none() {
+        return Err("unknown video_id".into());
+    }
     let kind = v["kind"].as_str().ok_or("kind required")?;
     let class = v["class"].as_str().ok_or("class required")?;
     if !vocab::is_valid(kind, class) {

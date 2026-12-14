@@ -143,12 +143,16 @@ impl Ledger {
         &self, stages: &[&str], force: bool, video: Option<&str>,
     ) -> rusqlite::Result<Option<Job>> {
         let con = self.con()?;
-        // Reaper: a job left `running` by a killed process for longer than
-        // DEFAB_JOB_STALE_S (default 600) goes back to pending, so `run`
-        // always resumes. claim() stamps finished_at, so fresh claims are safe.
+        // Reaper: a job left `running` by a killed process goes back to
+        // pending, so `run` always resumes. Two wedges are covered:
+        //   - finished_at IS NULL: written by pre-fix code (claim did not
+        //     stamp a time then) — reap immediately;
+        //   - finished_at older than DEFAB_JOB_STALE_S (default 5400s, which
+        //     must exceed the longest stage timeout or long jobs get stolen).
+        // claim() stamps finished_at, so fresh claims are never reaped.
         con.execute(
-            "UPDATE jobs SET status='pending' WHERE status='running' AND finished_at IS NOT NULL \
-             AND ?1 - finished_at > ?2",
+            "UPDATE jobs SET status='pending' WHERE status='running' \
+             AND (finished_at IS NULL OR ?1 - finished_at > ?2)",
             params![now(), stale_running_s()],
         )?;
         // A job claimed by *this* runner is `running` with a fresh claim time;
@@ -203,9 +207,11 @@ impl Ledger {
         output_path: Option<&str>, error: Option<&str>,
     ) -> rusqlite::Result<()> {
         let con = self.con()?;
+        // Guard: only a job still `running` (i.e. ours) can be finished, so a
+        // late writer can never clobber a job another runner already closed.
         con.execute(
             "UPDATE jobs SET status=?3, output_path=?4, last_error=?5, finished_at=?6 \
-             WHERE video_id=?1 AND stage=?2",
+             WHERE video_id=?1 AND stage=?2 AND status='running'",
             params![video_id, stage, status, output_path, error, now()],
         )?;
         Ok(())
@@ -347,10 +353,12 @@ pub fn now() -> f64 {
 }
 
 fn stale_running_s() -> f64 {
+    // Default 5400s: must exceed the longest stage timeout (whisper 3600s by
+    // default) or legitimately long jobs get reaped mid-run and double-executed.
     std::env::var("DEFAB_JOB_STALE_S")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(600.0)
+        .unwrap_or(5400.0)
 }
 
 fn map_job(r: &rusqlite::Row) -> rusqlite::Result<Job> {

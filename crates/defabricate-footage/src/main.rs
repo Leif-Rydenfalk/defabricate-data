@@ -31,7 +31,7 @@ fn main() {
     }
 }
 
-const DOC: &str = r#"usage: defabricate-footage <ingest|run|status|review|review-serve|export|verify|serve> [...]"#;
+const DOC: &str = r#"usage: defabricate-footage <ingest|run|status|review|review-serve|export|verify|validate|serve> [...]"#;
 
 fn cell() -> Cell {
     Cell::new(Config::from_env())
@@ -94,6 +94,29 @@ fn cli(cmd: &str, args: &[String]) -> Result<(), String> {
             println!("{}", json!({"ok": ok, "problems": problems}));
             if ok { Ok(()) } else { std::process::exit(2); }
         }
+        "validate" => {
+            let (reports, failures) =
+                c.validate(a.str("video"), a.str("llm-url"), a.str("model"))?;
+            let summaries: Vec<_> = reports
+                .iter()
+                .map(|r| json!({
+                    "video_id": &r.video_id[..8.min(r.video_id.len())],
+                    "model": r.model,
+                    "score": r.score,
+                    "would_train_on_this": r.would_train_on_this,
+                    "wrong_labels": r.label_checks.iter().filter(|c| c.verdict == "wrong").count(),
+                    "missed_labels": r.missed_labels.len(),
+                    "transcript_issues": r.transcript_issues,
+                }))
+                .collect();
+            println!("{}", json!({
+                "validated": reports.len(), "failed": failures.len(),
+                "reports": summaries, "failures": failures,
+            }));
+            if failures.is_empty() && !reports.is_empty() { Ok(()) }
+            else if reports.is_empty() { Err(format!("no video validated: {failures:?}")) }
+            else { Ok(()) }
+        }
         other => Err(format!("unknown command {other} (see --help)")),
     }
 }
@@ -119,9 +142,9 @@ fn serve() -> Result<(), String> {
     let started = Instant::now();
     let gate = Gate::<DefabricateFootage>::new(me.node_id(), ce_gate::mesh_roots()).into_fn();
     let cell = std::sync::Arc::new(Cell::new(Config::from_env()));
-    let (c1, c2, c3, c4, c5, c6, c7) = (
+    let (c1, c2, c3, c4, c5, c6, c7, c8) = (
         cell.clone(), cell.clone(), cell.clone(), cell.clone(),
-        cell.clone(), cell.clone(), cell.clone(),
+        cell.clone(), cell.clone(), cell.clone(), cell.clone(),
     );
     Server::<DefabricateFootage>::new(gate)
         .on::<HealthOp, _>(move |_: (), _| {
@@ -187,6 +210,27 @@ fn serve() -> Result<(), String> {
             c7.review(r.video.as_deref())
                 .map_err(|e| e.to_string())
                 .map(|built| ReviewResp { built })
+        })
+        .on::<ValidateOp, _>(move |r: ValidateReq, _| {
+            Ok(c8.validate(r.video.as_deref(), r.llm_url.as_deref(), r.model.as_deref())
+                .map_err(FootageError::Failed)
+                .map(|(reports, failures)| ValidateResp {
+                    validated: reports.len() as u32,
+                    failed: failures.len() as u32,
+                    reports: reports
+                        .iter()
+                        .map(|rep| ValidateSummary {
+                            video_id: rep.video_id.clone(),
+                            score: rep.score,
+                            would_train_on_this: rep.would_train_on_this,
+                            missed: rep.missed_labels.len() as u32,
+                            wrong: rep.label_checks.iter()
+                                .filter(|c| c.verdict == "wrong").count() as u32,
+                            report_path: format!("store/validations/{}.json",
+                                                 &rep.video_id[..8.min(rep.video_id.len())]),
+                        })
+                        .collect(),
+                }))
         })
         .serve_door()
         .map_err(|e| e.to_string())

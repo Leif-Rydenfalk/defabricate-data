@@ -7,7 +7,11 @@ machines that reboot, with storage that fills up. The pipeline is therefore:
 
 - **a state machine, not a script.** Every video is a row; every stage is a
   job row (`pending → running → done|failed|skipped`, max 3 attempts). The
-  runner claims one job at a time. A crash loses at most one job.
+  runner claims one job at a time. A crash loses no work: the half-finished job
+  is reaped back to `pending` (immediately if it has no claim stamp, or after
+  `DEFAB_JOB_STALE_S`, default 5400s — longer than any stage timeout) and the
+  next `run` re-executes it. Claims are conditional, so two runners never share
+  a job, and `finish` only closes a job still `running`.
 - **content-addressed.** Inputs and outputs are keyed by SHA-256. Ingesting the
   same file twice is a no-op; two clips sharing a frame share its bytes.
 - **type-safe Rust + ffmpeg + whisper.cpp.** One `cargo build --release`,
